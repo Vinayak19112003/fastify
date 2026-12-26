@@ -852,6 +852,32 @@ test('child preClose hooks still run when a parent hook times out', async t => {
   t.assert.deepStrictEqual(order, ['parentHanging', 'childFirst', 'childSecond'])
 })
 
+test('a late rejection does not replace the timeout recorded by a child preClose scope', async t => {
+  const fastify = Fastify({ pluginTimeout: 100 })
+  let rejectParent
+  let childFinished = false
+
+  fastify.addHook('preClose', function parentHanging () {
+    return new Promise((resolve, reject) => { rejectParent = reject })
+  })
+  fastify.register(async (child) => {
+    child.addHook('preClose', async function childPending () {
+      // this hook starts once the parent has timed out: reject the parent now
+      // and stay pending while the rejection is handled
+      rejectParent(new Error('late failure'))
+      await new Promise(resolve => setImmediate(resolve))
+      childFinished = true
+    })
+  })
+
+  await fastify.ready()
+  await t.assert.rejects(fastify.close(), {
+    code: 'FST_ERR_HOOK_TIMEOUT',
+    message: 'A callback for \'preClose\' hook "parentHanging" timed out. You may have forgotten to call \'done\' function or to resolve a Promise'
+  })
+  t.assert.strictEqual(childFinished, true)
+})
+
 test('timed out anonymous preClose hook does not blame the next hook', async t => {
   const fastify = Fastify({ pluginTimeout: 100 })
   const order = []
